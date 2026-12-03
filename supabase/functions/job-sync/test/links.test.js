@@ -1,0 +1,10 @@
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { meetingLink } from '../links.js';
+test('prefers Google Meet', () => assert.equal(meetingLink({hangoutLink:'https://meet.google.com/abc-defg-hij', description:'https://zoom.us/j/1'}), 'https://meet.google.com/abc-defg-hij'));
+test('conferenceData video entry', () => assert.equal(meetingLink({conferenceData:{entryPoints:[{entryPointType:'phone',uri:'tel:+1'},{entryPointType:'video',uri:'https://teams.microsoft.com/l/meetup-join/x'}]}}), 'https://teams.microsoft.com/l/meetup-join/x'));
+test('zoom in description html', () => assert.equal(meetingLink({description:'Join <a href="https://acme.zoom.us/j/123?pwd=a">here</a>.'}), 'https://acme.zoom.us/j/123?pwd=a'));
+test('known host in location', () => assert.equal(meetingLink({location:'https://app.codesignal.com/live/abc'}), 'https://app.codesignal.com/live/abc'));
+test('ignores non-meeting links', () => assert.equal(meetingLink({description:'See https://jobs.example.com/posting/1'}), ''));
+test('none', () => assert.equal(meetingLink({location:'1 Main St'}), ''));
+test('lookalike host is not a meeting link', () => assert.equal(meetingLink({description:'https://notzoom.us/j/1 https://zoom.us.evil.com/j/1'}), ''));
+test('http and javascript are never returned', () => assert.equal(meetingLink({hangoutLink:'javascript:alert(1)', description:'http://zoom.us/j/1'}), ''));
