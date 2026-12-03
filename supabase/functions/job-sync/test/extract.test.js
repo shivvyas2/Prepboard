@@ -1,0 +1,16 @@
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { extractApplication } from '../extract.js';
+const x = (subject, from = 'no-reply@us.greenhouse-mail.io') => extractApplication({ subject, from });
+test('applying to', () => assert.deepEqual(x('Thank you for applying to Chime'), {company:'Chime', title:'', source:'gmail'}));
+test('trailing punctuation', () => assert.equal(x('Thank you for applying to Affirm!').company, 'Affirm'));
+test('title at company', () => assert.deepEqual(x('Your application for Software Engineer, iOS at Ramp'), {company:'Ramp', title:'Software Engineer, iOS', source:'gmail'}));
+test('the … role at', () => assert.deepEqual(x('We received your application for the Software Engineer role at MongoDB'), {company:'MongoDB', title:'Software Engineer', source:'gmail'}));
+test('application to company', () => assert.equal(x('Thank you for your application to Asana').company, 'Asana'));
+test('company then dash', () => assert.equal(x('Thanks for applying to Roblox - Software Engineer').company, 'Roblox'));
+test('company for the role', () => assert.equal(x('Thank you for applying to Jane Street for the SWE role').company, 'Jane Street'));
+test('linkedin', () => assert.deepEqual(x('Shiv, your application was sent to Notion', 'LinkedIn <jobs-noreply@linkedin.com>'), {company:'Notion', title:'', source:'linkedin'}));
+test('sender name', () => assert.equal(x('Application received', 'Figma Recruiting <recruiting@figma.com>').company, 'Figma'));
+test('sender domain', () => assert.equal(x('Application received', 'careers@oura.com').company, 'Oura'));
+test('shared sender, no company', () => assert.equal(x('Application received'), null));
+test('ATS display name is not a company', () => assert.equal(x('Application received', 'Greenhouse <no-reply@greenhouse.io>'), null));
+test('absurdly long capture is refused', () => assert.equal(x('Thank you for applying to ' + 'a'.repeat(90)), null));
