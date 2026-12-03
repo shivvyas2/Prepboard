@@ -1,0 +1,14 @@
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { classify } from '../classify.js';
+const c = (subject, snippet='') => classify({subject, snippet});
+test('rejection', () => assert.deepEqual(c('Update on your application', 'Unfortunately we will not be moving forward'), {kind:'rejected', confidence:'high'}));
+test('received', () => assert.deepEqual(c('Thank you for applying to Chime'), {kind:'received', confidence:'high'}));
+test('assessment', () => assert.deepEqual(c('Your HackerRank assessment invitation'), {kind:'assessment', confidence:'high'}));
+test('interview', () => assert.deepEqual(c('Interview availability', 'Please share times for a phone screen'), {kind:'interview', confidence:'high'}));
+test('rejection beats interview words', () => assert.equal(c('Your interview with Acme', 'we have decided not to move forward').kind, 'rejected'));
+test('received that mentions interview process is still received', () => assert.equal(c('We received your application', 'If selected, our interview process has three steps').kind, 'received'));
+test('ambiguous', () => assert.deepEqual(c('Quick question about your profile'), {kind:'other', confidence:'low'}));
+test('job alert is ignored', () => assert.deepEqual(c('12 new jobs for you'), {kind:'other', confidence:'low'}));
+test('job alert with interview word is ignored', () => assert.equal(c('5 new jobs: Software Engineer', 'Interview tips and jobs recommended for you').kind, 'other'));
+test('interview word only in body is low confidence', () => assert.deepEqual(c('Hello from Acme', 'we would like to schedule a call'), {kind:'interview', confidence:'low'}));
+test('missing fields', () => assert.deepEqual(classify({}), {kind:'other', confidence:'low'}));
