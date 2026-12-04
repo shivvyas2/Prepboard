@@ -1,6 +1,10 @@
 // Runs one user's sync: mail first (it can create applications), then calendars.
 // `db` and `composio` are passed in so this can be tested without a network.
 import { planSync } from './plan.js';
+import { parseIcs, fetchFeed } from './ics.js';
+
+// Calendars added by link (Apple, Outlook, any .ics address).
+const liveFeeds = { events: async ({ url, timeMin, timeMax }) => parseIcs(await fetchFeed(url), { from: timeMin, to: timeMax }) };
 
 const DAY = 24 * 3600 * 1000;
 
@@ -11,8 +15,8 @@ export function mailQuery(days) {
     + 'from:(greenhouse OR lever OR ashbyhq OR workday OR icims OR smartrecruiters OR jobvite OR linkedin))';
 }
 
-export async function syncUser({ db, composio, userId, now = new Date() }) {
-  const out = { roles: 0, events: 0, signals: 0, errors: [] };
+export async function syncUser({ db, composio, userId, now = new Date(), feeds = liveFeeds }) {
+  const out = { roles: 0, events: 0, signals: 0, skipped: 0, errors: [] };
   const connections = await db.connections(userId);
   if (!connections.length) return out;
   const roles = [...await db.roles(userId)];
@@ -38,7 +42,15 @@ export async function syncUser({ db, composio, userId, now = new Date() }) {
       } else {
         const timeMin = new Date(now.getTime() - DAY).toISOString();
         const timeMax = new Date(now.getTime() + 45 * DAY).toISOString();
-        const events = await composio.listEvents({ userId, connectionId: c.composio_id, timeMin, timeMax });
+        let events;
+        if (c.toolkit === 'ics') {
+          const url = await db.feedUrl(userId, c.composio_id);
+          if (!url) throw new Error('The calendar link is missing. Remove this calendar and add it again.');
+          const read = await feeds.events({ url, timeMin, timeMax });
+          events = read.events; out.skipped += read.skipped || 0;
+        } else {
+          events = await composio.listEvents({ userId, connectionId: c.composio_id, timeMin, timeMax });
+        }
         const plan = planSync({ roles, track, events, account: c.composio_id, now });
         if (plan.eventRows.length) await db.upsertEvents(userId, plan.eventRows);
         // Anything in the window that this run did not keep was cancelled, deleted, moved or renamed.

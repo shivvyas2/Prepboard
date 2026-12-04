@@ -57,7 +57,7 @@ test('calendar window is one day back to 45 days ahead', async () => {
 test('no connections does nothing', async () => {
   const db = fakeDb();
   const out = await syncUser({ db, userId: 'u', now, composio: {} });
-  assert.deepEqual(out, { roles: 0, events: 0, signals: 0, errors: [] }); assert.equal(db.log.state.length, 0);
+  assert.deepEqual(out, { roles: 0, events: 0, signals: 0, skipped: 0, errors: [] }); assert.equal(db.log.state.length, 0);
 });
 test('error text stored is short', async () => {
   const db = fakeDb({ connections: [gmail] });
@@ -75,4 +75,30 @@ test('a failed calendar fetch prunes nothing', async () => {
   const db = fakeDb({ connections: [cal] });
   await syncUser({ db, userId: 'u', now, composio: { listEvents: async () => { throw new Error('boom'); } } });
   assert.equal(db.log.pruned, undefined);
+});
+
+const feed = { composio_id: 'ics-1', toolkit: 'ics', synced_once: true };
+test('a calendar added by link is read through the feed reader, not Composio', async () => {
+  const db = fakeDb({ connections: [feed], roles: [{ id: 'r', company: 'Stripe', title: '', link: '', stage: 'Applied' }] });
+  db.feedUrl = async (_u, id) => (id === 'ics-1' ? 'https://example.org/cal.ics' : '');
+  let asked;
+  const out = await syncUser({ db, userId: 'u', now,
+    composio: { searchMail: async () => [], listEvents: async () => { throw new Error('must not be called'); } },
+    feeds: { events: async (a) => { asked = a; return { events: [stripeCall], skipped: 2 }; } } });
+  assert.equal(asked.url, 'https://example.org/cal.ics');
+  assert.ok(asked.timeMin < asked.timeMax);
+  assert.deepEqual(db.log.events.map((e) => [e.id, e.account, e.role_id]), [['e1', 'ics-1', 'r']]);
+  assert.equal(db.log.pruned.account, 'ics-1');
+  assert.deepEqual(db.log.state.map((s) => [s.source, s.account, s.ok]), [['calendar', 'ics-1', true]]);
+  assert.equal(out.events, 1); assert.equal(out.skipped, 2); assert.deepEqual(out.errors, []);
+});
+test('a calendar link that stops working is recorded and the other calendars still sync', async () => {
+  const db = fakeDb({ connections: [feed, cal], roles: [{ id: 'r', company: 'Stripe', title: '', link: '', stage: 'Applied' }] });
+  db.feedUrl = async () => 'https://example.org/cal.ics';
+  const out = await syncUser({ db, userId: 'u', now,
+    composio: { searchMail: async () => [], listEvents: async () => [stripeCall] },
+    feeds: { events: async () => { throw new Error('The calendar link answered 404.'); } } });
+  assert.deepEqual(db.log.state.map((s) => [s.account, s.ok]), [['ics-1', false], ['ca_c', true]]);
+  assert.match(out.errors[0], /404/);
+  assert.equal(out.events, 1);
 });

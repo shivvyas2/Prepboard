@@ -13,6 +13,7 @@
 import { createClient } from "npm:@supabase/supabase-js@^2.45.4";
 import { client as composioClient } from "./composio.js";
 import { syncUser } from "./sync.js";
+import { feedUrl, fetchFeed, parseIcs } from "./ics.js";
 
 const env = (k: string) => Deno.env.get(k) ?? "";
 const admin = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
@@ -66,6 +67,7 @@ const db = {
       { user_id: u, source, account, last_run_at: s.at, last_error: s.error, ...(s.ok ? { last_ok_at: s.at } : {}) },
       { onConflict: "user_id,source,account" }));
   },
+  feedUrl: async (u: string, id: string) => ((must(await admin.from("pb_calendar_links").select("url").eq("user_id", u).eq("composio_id", id)) ?? [])[0] as { url?: string } | undefined)?.url ?? "",
   markSynced: async (u: string, id: string) => { must(await admin.from("pb_connections").update({ synced_once: true }).eq("user_id", u).eq("composio_id", id)); },
 };
 
@@ -129,8 +131,31 @@ Deno.serve(async (req) => {
       return json(req, { redirect_url: link.redirectUrl });
     }
 
+    if (action === "add_link") {
+      const url = feedUrl(String(body.url ?? ""));
+      const label = String(body.label ?? "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, 40) || "Calendar";
+      if (!url) return json(req, { error: "That is not a calendar link. It should start with webcal:// or https://." }, 400);
+      const have = must(await admin.from("pb_connections").select("composio_id").eq("user_id", u)) ?? [];
+      if (have.length >= 6) return json(req, { error: "You have the most connections allowed. Disconnect one first." }, 400);
+      const same = must(await admin.from("pb_calendar_links").select("composio_id").eq("user_id", u).eq("url", url)) ?? [];
+      if (same.length) return json(req, { error: "That calendar is already added." }, 400);
+      // Read it once before saving, so a wrong or private link is refused now and not at the next sync.
+      try {
+        const now = Date.now();
+        parseIcs(await fetchFeed(url), { from: new Date(now - 86400000).toISOString(), to: new Date(now + 45 * 86400000).toISOString() });
+      } catch (e) {
+        const m = String((e as Error)?.message ?? "");
+        return json(req, { error: /not a calendar|answered|too large|followed/.test(m) ? m + " Check that the calendar is shared publicly and the link is complete." : "The calendar link could not be read. Check that it is shared publicly." }, 400);
+      }
+      const id = "ics-" + crypto.randomUUID();
+      must(await admin.from("pb_connections").insert({ user_id: u, composio_id: id, toolkit: "ics", status: "active", synced_once: true, label }));
+      must(await admin.from("pb_calendar_links").insert({ user_id: u, composio_id: id, url }));
+      const result = await syncUser({ db, composio, userId: u, now: new Date() });
+      return json(req, { ok: true, composio_id: id, synced: result });
+    }
+
     if (action === "refresh") {
-      const mine = must(await admin.from("pb_connections").select("composio_id, toolkit, status, created_at").eq("user_id", u)) ?? [];
+      const mine = must(await admin.from("pb_connections").select("composio_id, toolkit, status, created_at, label").eq("user_id", u)) ?? [];
       let activated = false;
       for (const c of mine.filter((c: { status: string }) => c.status === "pending")) {
         const s = await composio.status(c.composio_id);
@@ -156,7 +181,7 @@ Deno.serve(async (req) => {
       const id = String(body.composio_id ?? "");
       const owned = must(await admin.from("pb_connections").select("composio_id").eq("user_id", u).eq("composio_id", id)) ?? [];
       if (!owned.length) return json(req, { error: "No such connection." }, 404);
-      await composio.remove(id);
+      if (!id.startsWith("ics-")) await composio.remove(id);
       await forget(u, id);
       return json(req, { ok: true });
     }
@@ -168,7 +193,7 @@ Deno.serve(async (req) => {
       must(await admin.from("pb_role_track").delete().eq("user_id", u).like("role_id", "gm-%"));
       must(await admin.from("pb_roles").delete().eq("user_id", u).like("id", "gm-%"));
       let revoked = true;
-      for (const c of mine) { try { await composio.remove(c.composio_id); } catch { revoked = false; } }
+      for (const c of mine) { if (c.composio_id.startsWith("ics-")) continue; try { await composio.remove(c.composio_id); } catch { revoked = false; } }
       return json(req, { ok: true, revoked });
     }
 
