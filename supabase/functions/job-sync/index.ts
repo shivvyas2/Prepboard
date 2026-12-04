@@ -17,7 +17,10 @@ import { syncUser } from "./sync.js";
 const env = (k: string) => Deno.env.get(k) ?? "";
 const admin = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
 const SITE = env("TRACKER_SITE_URL") || "https://employmentfollowsmybrother.shivvyas.com";
-const ORIGINS = new Set([SITE, "http://localhost:3000", "http://localhost:5173"]);
+// Other addresses the site is served from (comma-separated), e.g. the Vercel address before the custom domain resolves.
+const EXTRA = env("TRACKER_EXTRA_ORIGINS").split(",").map((x) => x.trim()).filter((x) => /^https:\/\/[^/]+$/.test(x));
+const ORIGINS = new Set([SITE, ...EXTRA, "http://localhost:3000", "http://localhost:5173"]);
+const backTo = (req: Request) => { const o = req.headers.get("origin") ?? ""; return o.startsWith("https://") && ORIGINS.has(o) ? o : SITE; };
 const AUTH_CONFIG: Record<string, string> = { gmail: env("COMPOSIO_GMAIL_AUTH_CONFIG"), googlecalendar: env("COMPOSIO_CALENDAR_AUTH_CONFIG") };
 
 function cors(req: Request) {
@@ -120,7 +123,7 @@ Deno.serve(async (req) => {
       if (!authConfigId) return json(req, { error: "Unknown or unconfigured connection." }, 400);
       const have = must(await admin.from("pb_connections").select("composio_id").eq("user_id", u)) ?? [];
       if (have.length >= 6) return json(req, { error: "You have the most connections allowed. Disconnect one first." }, 400);
-      const link = await composio.createLink({ authConfigId, userId: u, callbackUrl: SITE + "/?connected=1" });
+      const link = await composio.createLink({ authConfigId, userId: u, callbackUrl: backTo(req) + "/?connected=1" });
       if (!link.id || !/^https:\/\//.test(link.redirectUrl ?? "")) throw new Error("Composio returned no link");
       must(await admin.from("pb_connections").upsert({ user_id: u, composio_id: link.id, toolkit, status: "pending" }, { onConflict: "user_id,composio_id" }));
       return json(req, { redirect_url: link.redirectUrl });
