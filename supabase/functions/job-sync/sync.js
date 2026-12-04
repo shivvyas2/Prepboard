@@ -36,13 +36,13 @@ export async function syncUser({ db, composio, userId, now = new Date() }) {
         out.roles += plan.roleRows.length; out.signals += plan.signalRows.length;
         if (first) await db.markSynced(userId, c.composio_id);
       } else {
-        const events = await composio.listEvents({
-          userId, connectionId: c.composio_id,
-          timeMin: new Date(now.getTime() - DAY).toISOString(), timeMax: new Date(now.getTime() + 45 * DAY).toISOString(),
-        });
+        const timeMin = new Date(now.getTime() - DAY).toISOString();
+        const timeMax = new Date(now.getTime() + 45 * DAY).toISOString();
+        const events = await composio.listEvents({ userId, connectionId: c.composio_id, timeMin, timeMax });
         const plan = planSync({ roles, track, events, account: c.composio_id, now });
         if (plan.eventRows.length) await db.upsertEvents(userId, plan.eventRows);
-        if (plan.removeEventIds.length) await db.deleteEvents(userId, c.composio_id, plan.removeEventIds);
+        // Anything in the window that this run did not keep was cancelled, deleted, moved or renamed.
+        await db.pruneEvents(userId, c.composio_id, timeMin, timeMax, plan.eventRows.map((e) => e.id));
         out.events += plan.eventRows.length;
       }
       await db.setState(userId, source, c.composio_id, { ok: true, error: '', at });

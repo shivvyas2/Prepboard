@@ -7,6 +7,10 @@ export const SHARED = new Set(['greenhouse.io', 'greenhouse-mail.io', 'lever.co'
   'calendly.com', 'zoom.us', 'linkedin.com', 'indeed.com', 'goodtime.io', 'modernloop.io', 'hackerrank.com',
   'codesignal.com', 'karat.io', 'coderpad.io']);
 
+// Applicant-tracking systems that send on a company's behalf: trusted to be about a real application.
+export const ATS = new Set(['greenhouse.io', 'greenhouse-mail.io', 'lever.co', 'ashbyhq.com', 'myworkday.com', 'workday.com',
+  'myworkdayjobs.com', 'icims.com', 'smartrecruiters.com', 'jobvite.com', 'workable.com']);
+
 function plain(s) {
   return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ').trim();

@@ -51,7 +51,11 @@ const db = {
   connections: async (u: string) => must(await admin.from("pb_connections").select("composio_id, toolkit, synced_once").eq("user_id", u).eq("status", "active")) ?? [],
   insertRoles: async (u: string, rows: object[]) => { must(await admin.from("pb_roles").upsert(rows.map((r) => ({ ...r, user_id: u })), { onConflict: "user_id,id", ignoreDuplicates: true })); },
   upsertEvents: async (u: string, rows: object[]) => { must(await admin.from("pb_events").upsert(rows.map((r) => ({ ...r, user_id: u })), { onConflict: "user_id,id" })); },
-  deleteEvents: async (u: string, account: string, ids: string[]) => { must(await admin.from("pb_events").delete().eq("user_id", u).eq("account", account).in("id", ids)); },
+  pruneEvents: async (u: string, account: string, from: string, to: string, keep: string[]) => {
+    const inWindow = must(await admin.from("pb_events").select("id").eq("user_id", u).eq("account", account).gte("starts_at", from).lte("starts_at", to)) ?? [];
+    const gone = inWindow.map((r: { id: string }) => r.id).filter((id: string) => !keep.includes(id));
+    if (gone.length) must(await admin.from("pb_events").delete().eq("user_id", u).eq("account", account).in("id", gone));
+  },
   insertSignals: async (u: string, rows: object[]) => { must(await admin.from("pb_signals").upsert(rows.map((r) => ({ ...r, user_id: u })), { onConflict: "user_id,id", ignoreDuplicates: true })); },
   upsertTrack: async (u: string, rows: object[]) => { must(await admin.from("pb_role_track").upsert(rows.map((r) => ({ ...r, user_id: u })), { onConflict: "user_id,role_id" })); },
   setState: async (u: string, source: string, account: string, s: { ok: boolean; error: string; at: string }) => {
@@ -89,12 +93,21 @@ Deno.serve(async (req) => {
     if (action === "cron") {
       if (!sameSecret(req.headers.get("x-sync-secret") ?? "", env("SYNC_SECRET"))) return json(req, { error: "forbidden" }, 403);
       const rows = must(await admin.from("pb_connections").select("user_id").eq("status", "active")) ?? [];
-      const users = [...new Set(rows.map((r: { user_id: string }) => r.user_id))];
-      let errors = 0;
-      for (const u of users) {
-        try { errors += (await syncUser({ db, composio, userId: u, now: new Date() })).errors.length; } catch { errors += 1; }
+      // Longest-waiting users first, and stop before the function's time limit so nobody is starved.
+      const runs = must(await admin.from("pb_sync_state").select("user_id, last_run_at")) ?? [];
+      const last = new Map<string, string>();
+      for (const r of runs as { user_id: string; last_run_at: string | null }[]) {
+        if ((r.last_run_at ?? "") > (last.get(r.user_id) ?? "")) last.set(r.user_id, r.last_run_at ?? "");
       }
-      return json(req, { ok: true, users: users.length, errors });
+      const users = [...new Set(rows.map((r: { user_id: string }) => r.user_id))].sort((a, b) => (last.get(a) ?? "").localeCompare(last.get(b) ?? ""));
+      const deadline = Date.now() + 100_000;
+      let errors = 0, done = 0;
+      for (const u of users) {
+        if (Date.now() > deadline) break;
+        try { errors += (await syncUser({ db, composio, userId: u, now: new Date() })).errors.length; } catch { errors += 1; }
+        done += 1;
+      }
+      return json(req, { ok: true, users: users.length, synced: done, errors });
     }
 
     const user = await userOf(req);
@@ -105,6 +118,8 @@ Deno.serve(async (req) => {
       const toolkit = String(body.toolkit ?? "");
       const authConfigId = AUTH_CONFIG[toolkit];
       if (!authConfigId) return json(req, { error: "Unknown or unconfigured connection." }, 400);
+      const have = must(await admin.from("pb_connections").select("composio_id").eq("user_id", u)) ?? [];
+      if (have.length >= 6) return json(req, { error: "You have the most connections allowed. Disconnect one first." }, 400);
       const link = await composio.createLink({ authConfigId, userId: u, callbackUrl: SITE + "/?connected=1" });
       if (!link.id || !/^https:\/\//.test(link.redirectUrl ?? "")) throw new Error("Composio returned no link");
       must(await admin.from("pb_connections").upsert({ user_id: u, composio_id: link.id, toolkit, status: "pending" }, { onConflict: "user_id,composio_id" }));
@@ -144,11 +159,14 @@ Deno.serve(async (req) => {
     }
 
     if (action === "delete_data") {
+      // The user's data goes first; revoking at Composio is then tried for each connection.
       const mine = must(await admin.from("pb_connections").select("composio_id").eq("user_id", u)) ?? [];
-      for (const c of mine) { await composio.remove(c.composio_id); await forget(u, c.composio_id); }
-      for (const t of ["pb_events", "pb_signals", "pb_role_track", "pb_sync_state"]) must(await admin.from(t).delete().eq("user_id", u));
+      for (const t of ["pb_events", "pb_signals", "pb_sync_state", "pb_connections"]) must(await admin.from(t).delete().eq("user_id", u));
+      must(await admin.from("pb_role_track").delete().eq("user_id", u).like("role_id", "gm-%"));
       must(await admin.from("pb_roles").delete().eq("user_id", u).like("id", "gm-%"));
-      return json(req, { ok: true });
+      let revoked = true;
+      for (const c of mine) { try { await composio.remove(c.composio_id); } catch { revoked = false; } }
+      return json(req, { ok: true, revoked });
     }
 
     return json(req, { error: "Unknown action." }, 400);

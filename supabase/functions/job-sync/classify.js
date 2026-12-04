@@ -1,7 +1,7 @@
 // Sorts a job email into a kind by fixed phrases. The snippet is read here and never stored.
 const ALERT = /\bnew jobs?\b|\bjob alerts?\b|jobs? (for you|you may|recommended|matching)|recommended for you|\bdigest\b|\bnewsletter\b|\bwebinar\b/;
 const KINDS = [
-  ['rejected', ['unfortunately', 'not moving forward', 'not to move forward', 'not be moving forward', 'decided not to',
+  ['rejected', ['not moving forward', 'not to move forward', 'not be moving forward', 'decided not to',
     'other candidates', 'will not be proceeding', 'position has been filled', 'pursue other applicants']],
   ['received', ['received your application', 'thank you for applying', 'thanks for applying', 'application received',
     'we have received', 'your application was sent', 'thank you for your application', 'thank you for your interest']],

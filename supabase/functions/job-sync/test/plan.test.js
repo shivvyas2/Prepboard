@@ -8,7 +8,7 @@ const roles = [
 ];
 const now = new Date('2026-12-03T12:00:00Z');
 const run = (o) => planSync({ roles, track: [], events: [], mails: [], account: '0209', now, ...o });
-const ev = (o) => ({ id:'e1', status:'confirmed', summary:'Call', start:{dateTime:'2026-12-05T15:00:00Z'}, end:{dateTime:'2026-12-05T16:00:00Z'}, ...o });
+const ev = (o) => ({ id:'e1', status:'confirmed', summary:'Call', hangoutLink:'https://meet.google.com/abc-defg-hij', start:{dateTime:'2026-12-05T15:00:00Z'}, end:{dateTime:'2026-12-05T16:00:00Z'}, ...o });
 const mail = (o) => ({ id:'m1', subject:'', snippet:'', from:'', date:'2026-12-02T10:00:00Z', ...o });
 
 test('event with Meet link and company attendee', () => {
@@ -19,7 +19,7 @@ test('event with Meet link and company attendee', () => {
   assert.equal(e.account, '0209'); assert.equal(e.starts_at, '2026-12-05T15:00:00.000Z');
 });
 test('on-site interview with no link and no company is kept', () => {
-  const e = run({ events: [ev({ summary:'Onsite interview', location:'1 Main St' })] }).eventRows[0];
+  const e = run({ events: [ev({ summary:'Onsite interview', hangoutLink:undefined, location:'1 Main St' })] }).eventRows[0];
   assert.equal(e.meeting_link, ''); assert.equal(e.role_id, ''); assert.equal(e.matched_by, 'keyword'); assert.equal(e.location, '1 Main St');
 });
 test('unrelated event dropped', () => assert.equal(run({ events: [ev({ summary:'Dentist' })] }).eventRows.length, 0));
@@ -87,4 +87,30 @@ test('linkedin confirmation is marked linkedin', () => {
 test('long subject is truncated', () => {
   const r = run({ mails: [mail({ subject:'Interview availability ' + 'x'.repeat(500), from:'a@figma.com' })] });
   assert.ok(r.signalRows[0].subject.length <= 200);
+});
+
+// ---- final review fixes ----
+test('third-party mail naming a company is never a fact', () => {
+  const r = run({ mails: [mail({ subject:'How to prepare for your Figma interview', from:'Glassdoor <noreply@glassdoor.com>' })] });
+  assert.equal(r.signalRows[0].confidence, 'low'); assert.equal(r.trackRows.length, 0);
+});
+test('"unfortunately" about scheduling is not a rejection', () => {
+  const r = run({ mails: [mail({ subject:'Re: our call', snippet:'Unfortunately Tuesday no longer works for me', from:'sam@figma.com' })] });
+  assert.ok(r.signalRows.every((s) => s.kind !== 'rejected'));
+});
+test('non-job "received your application" mail creates nothing', () => {
+  const r = run({ mails: [mail({ subject:'We have received your application', from:'Chase Card Services <no-reply@chase.com>' }), mail({ id:'m2', subject:'We have received your application', from:'USCIS <noreply@uscis.dhs.gov>' })] });
+  assert.equal(r.roleRows.length, 0); assert.equal(r.signalRows.length, 0);
+});
+test('mail with no readable date is skipped, not stored with a null date', () => {
+  const r = run({ mails: [mail({ subject:'Interview availability', from:'a@figma.com', date:'' })] });
+  assert.equal(r.signalRows.length, 0);
+});
+test('company named only in an event description does not make it an interview', () => {
+  const r = run({ roles:[{id:'ms', company:'Microsoft', title:'SWE', link:'', stage:'Applied'}], events: [ev({ summary:'Dentist', hangoutLink:undefined, description:'Join Microsoft Teams Meeting' })] });
+  assert.equal(r.eventRows.length, 0);
+});
+test('own prep block and team offsite are not interviews', () => {
+  const r = run({ events: [ev({ id:'p', summary:'Prep for Figma interview', hangoutLink:undefined }), ev({ id:'t', summary:'Team onsite planning', attendees:[{email:'x@work.com'}] })] });
+  assert.equal(r.eventRows.length, 0);
 });

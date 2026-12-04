@@ -1,13 +1,12 @@
 // Turns raw calendar events and mail into the rows the sync writes. Pure: no network, no clock.
 import { meetingLink } from './links.js';
-import { matchRoles, domainOf } from './match.js';
+import { matchRoles, domainOf, registrable, ATS } from './match.js';
 import { classify } from './classify.js';
 import { extractApplication } from './extract.js';
 
 const ORDER = ['Saved', 'Applied', 'Recruiter', 'Technical', 'Onsite', 'Offer'];
-const INTERVIEW_WORDS = /\binterview|phone screen|recruiter|\bon-?site\b|technical screen|hiring manager|coding (round|screen|challenge)/i;
+const INTERVIEW_WORDS = /\binterview|phone screen|recruiter (screen|call|chat)|technical screen|hiring manager|coding (round|screen|challenge)/i;
 const cut = (s, n = 200) => String(s || '').slice(0, n);
-const text = (html) => String(html || '').replace(/<[^>]+>/g, ' ');
 const iso = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : d.toISOString(); };
 const later = (a, b) => (ORDER.indexOf(a) >= ORDER.indexOf(b) ? a : b);
 
@@ -22,9 +21,13 @@ function planEvents(roles, events, account, nowIso) {
     if (!starts || !ends) continue; // all-day or unreadable
     const others = (e.attendees || []).filter((a) => !a.self).map((a) => domainOf(a.email));
     const organizer = e.organizer?.self ? '' : domainOf(e.organizer?.email);
-    const m = matchRoles(roles, { text: `${e.summary || ''} ${text(e.description)}`, domains: [...others, organizer].filter(Boolean) });
+    // Only the title and who is invited count: a company named in a description (a "Microsoft Teams"
+    // footer) is not evidence. A title-only match also needs somewhere to be: a link, a place or a guest.
+    const m = matchRoles(roles, { text: e.summary || '', domains: [...others, organizer].filter(Boolean) });
     const keyword = INTERVIEW_WORDS.test(e.summary || '');
     if (!m.roleIds.length && !keyword) continue;
+    const somewhere = meetingLink(e) || String(e.location || '').trim() || others.length > 0;
+    if (m.by !== 'domain' && !somewhere) continue;
     eventRows.push({
       id: e.id, account,
       role_id: m.roleIds.length === 1 ? m.roleIds[0] : '',
@@ -49,12 +52,13 @@ function planMails(roles, track, mails, account) {
     const fromDomain = domainOf(m.from);
     const hit = matchRoles(known, { text: `${m.subject || ''} ${m.snippet || ''}`, domains: [fromDomain].filter(Boolean) });
     const at = iso(m.date);
+    if (!at) continue;
     let roleId = hit.roleIds.length === 1 ? hit.roleIds[0] : '';
 
     if (!hit.roleIds.length) {
       // Mail about no known application is kept only when it is a confirmation that names a company.
       const found = kind === 'received' ? extractApplication(m) : null;
-      if (!found || !at) continue;
+      if (!found) continue;
       const role = { id: `gm-${m.id}`, company: found.company, title: found.title, stage: 'Applied', source: found.source, applied_at: at };
       roleRows.push(role);
       known.push({ ...role, link: '' });
@@ -63,10 +67,12 @@ function planMails(roles, track, mails, account) {
       continue; // a company's name in passing is not a signal
     }
 
-    const sure = roleId && confidence === 'high';
+    // Fact only when the sender is the company itself or an applicant-tracking system writing for it.
+    const trusted = hit.by === 'domain' || ATS.has(registrable(fromDomain)) || roleId === `gm-${m.id}`;
+    const sure = roleId && confidence === 'high' && trusted;
     signalRows.push({
       id: m.id, account, role_id: roleId, kind, subject: cut(m.subject), from_domain: fromDomain,
-      received_at: at || null, confidence: sure ? 'high' : 'low',
+      received_at: at, confidence: sure ? 'high' : 'low',
     });
 
     if (sure && (kind === 'interview' || kind === 'assessment')) {

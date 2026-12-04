@@ -8,7 +8,7 @@ function fakeDb(o = {}) {
     connections: async () => o.connections || [],
     insertRoles: async (_u, rows) => { log.roles.push(...rows); },
     upsertEvents: async (_u, rows) => { log.events.push(...rows); },
-    deleteEvents: async (_u, account, ids) => { log.removed.push(...ids.map((id) => account + ':' + id)); },
+    pruneEvents: async (_u, account, from, to, keep) => { log.pruned = { account, from, to, keep }; },
     insertSignals: async (_u, rows) => { log.signals.push(...rows); },
     upsertTrack: async (_u, rows) => { log.track.push(...rows); },
     setState: async (_u, source, account, s) => { log.state.push({ source, account, ...s }); },
@@ -31,7 +31,7 @@ test('mail creates an application, then the calendar matches it in the same run'
 test('one source failing does not stop the other, and nothing is deleted', async () => {
   const db = fakeDb({ connections: [gmail, cal], roles: [{ id: 'r', company: 'Stripe', title: '', link: '', stage: 'Applied' }] });
   const out = await syncUser({ db, userId: 'u', now, composio: { searchMail: async () => { throw new Error('Composio 401 for GMAIL_FETCH_EMAILS'); }, listEvents: async () => [stripeCall] } });
-  assert.equal(db.log.events.length, 1); assert.equal(db.log.removed.length, 0); assert.equal(out.errors.length, 1);
+  assert.equal(db.log.events.length, 1); assert.equal(out.errors.length, 1);
   const g = db.log.state.find((s) => s.source === 'gmail');
   assert.equal(g.ok, false); assert.match(g.error, /401/);
 });
@@ -65,3 +65,14 @@ test('error text stored is short', async () => {
   assert.ok(db.log.state[0].error.length <= 200);
 });
 test('mail query excludes promotions', () => assert.match(mailQuery(14), /-category:promotions/));
+
+test('events no longer on the calendar are pruned from the fetched window', async () => {
+  const db = fakeDb({ connections: [cal], roles: [{ id: 'r', company: 'Stripe', title: '', link: '', stage: 'Applied' }] });
+  await syncUser({ db, userId: 'u', now, composio: { listEvents: async () => [stripeCall] } });
+  assert.deepEqual(db.log.pruned, { account: 'ca_c', from: '2026-12-02T12:00:00.000Z', to: '2027-01-17T12:00:00.000Z', keep: ['e1'] });
+});
+test('a failed calendar fetch prunes nothing', async () => {
+  const db = fakeDb({ connections: [cal] });
+  await syncUser({ db, userId: 'u', now, composio: { listEvents: async () => { throw new Error('boom'); } } });
+  assert.equal(db.log.pruned, undefined);
+});
