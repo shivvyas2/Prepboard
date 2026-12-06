@@ -45,7 +45,7 @@ export function client(apiKey) {
     async listEvents({ userId, connectionId, timeMin, timeMax }) {
       const events = [];
       let pageToken;
-      for (let page = 0; page < 5; page++) {
+      for (let page = 0; page < 12; page++) {
         const data = await execute(apiKey, 'GOOGLECALENDAR_EVENTS_LIST', {
           userId, connectionId,
           args: { calendarId: 'primary', timeMin, timeMax, singleEvents: true, showDeleted: true, maxResults: 250, ...(pageToken ? { pageToken } : {}) },

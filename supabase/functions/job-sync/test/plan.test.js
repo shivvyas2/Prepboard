@@ -68,7 +68,7 @@ test('unrelated mail is not stored', () => {
 });
 test('confirmation for an unknown company creates an application', () => {
   const r = run({ mails: [mail({ subject:'Thank you for applying to Stripe', from:'no-reply@greenhouse-mail.io' })] });
-  assert.deepEqual(r.roleRows, [{ id:'gm-m1', company:'Stripe', title:'', stage:'Applied', source:'gmail', applied_at:'2026-12-02T10:00:00.000Z' }]);
+  assert.deepEqual(r.roleRows, [{ id:'gm-m1', company:'Stripe', title:'', role_number:'', stage:'Applied', source:'gmail', applied_at:'2026-12-02T10:00:00.000Z' }]);
   assert.equal(r.signalRows[0].role_id, 'gm-m1');
 });
 test('second mail about a new company attaches to the application just created', () => {
@@ -113,4 +113,50 @@ test('company named only in an event description does not make it an interview',
 test('own prep block and team offsite are not interviews', () => {
   const r = run({ events: [ev({ id:'p', summary:'Prep for Figma interview', hangoutLink:undefined }), ev({ id:'t', summary:'Team onsite planning', attendees:[{email:'x@work.com'}] })] });
   assert.equal(r.eventRows.length, 0);
+});
+
+test('an interview the user wrote down themselves is kept with nothing else attached', () => {
+  const e = run({ events: [ev({ summary:'Apple Watch recruiter call (Jimmie)', hangoutLink:undefined })] }).eventRows[0];
+  assert.equal(e.matched_by, 'keyword');
+});
+test('a company name alone, with no place, link or guest, is still not an interview', () => {
+  assert.equal(run({ events: [ev({ summary:'Figma plugin ideas', hangoutLink:undefined })] }).eventRows.length, 0);
+});
+test('three interviews with one company on one day count as an on-site', () => {
+  const day = (id, h) => ev({ id, summary:`Figma Interview ${id}`, attendees:[{email:'x@figma.com'}], start:{dateTime:`2026-12-05T${h}:00:00Z`}, end:{dateTime:`2026-12-05T${h}:45:00Z`} });
+  const r = run({ events: [day('a','15'), day('b','16'), day('c','17')] });
+  assert.equal(r.trackRows[0].furthest_stage, 'Onsite'); assert.deepEqual(r.stageRows, [{ id:'r3', stage:'Onsite' }]);
+});
+test('an interview never pulls an application back, and a closed one keeps its stage', () => {
+  const r = run({ events: [ev({ summary:'Oura recruiter screen', attendees:[{email:'x@ouraring.com'}] })], roles: [{id:'r5', company:'Oura', title:'', link:'https://ouraring.com/careers', stage:'Technical'}] });
+  assert.equal(r.trackRows.length ? r.trackRows[0].furthest_stage : 'Technical', 'Technical'); assert.deepEqual(r.stageRows, []);
+});
+
+test('each role at one company becomes its own application, and a repeat confirmation does not', () => {
+  const chime = (id, role) => mail({ id, subject:'Thank you for applying to Chime', from:'no-reply@chime.com', snippet:`Hi, Thanks for your interest in Chime! We&#39;ve received your application for the ${role} position. Our team` });
+  const r = run({ roles: [], mails: [chime('a','Software Engineer, Lending'), chime('b','Software Engineer, Growth'), chime('c','Software Engineer, Growth')] });
+  assert.deepEqual(r.roleRows.map((x) => x.title), ['Software Engineer, Lending', 'Software Engineer, Growth']);
+  assert.deepEqual(r.signalRows.map((s) => s.role_id), ['gm-a', 'gm-b', 'gm-b']);
+});
+test('an application recorded without its role takes the name from the next confirmation', () => {
+  const r = run({ roles: [{ id:'gm-old', company:'Apple', title:'', role_number:'', link:'', stage:'Applied' }], mails: [
+    mail({ id:'x', subject:'Thanks for your interest in Apple.', from:'Apple Worldwide Recruiting <appleworldwiderecruiting@email.apple.com>', snippet:'Hi Shiv, We just received your resume for the following role: Xcode Source Editor Engineer 200694580. Thanks' }),
+    mail({ id:'y', subject:'Thanks for your interest in Apple.', from:'Apple Worldwide Recruiting <appleworldwiderecruiting@email.apple.com>', snippet:'Hi Shiv, We just received your resume for the following role: Software Engineer, Photos QA Tools 200696365. Thanks' })] });
+  assert.deepEqual(r.roleUpdates, [{ id:'gm-old', title:'Xcode Source Editor Engineer', role_number:'200694580' }]);
+  assert.deepEqual(r.roleRows.map((x) => [x.company, x.title, x.role_number]), [['Apple', 'Software Engineer, Photos QA Tools', '200696365']]);
+});
+test('an event naming one role\'s distinctive word goes to that role', () => {
+  const apple = [{ id:'w', company:'Apple', title:'Screening & Integration Engineer, Watch Software', link:'', stage:'Applied' }, { id:'p', company:'Apple', title:'Software Engineer, Photos QA Tools', link:'', stage:'Applied' }];
+  assert.equal(run({ roles: apple, events: [ev({ summary:'Apple Watch recruiter call (Jimmie)' })] }).eventRows[0].role_id, 'w');
+  assert.equal(run({ roles: apple, events: [ev({ summary:'Apple recruiter call' })] }).eventRows[0].role_id, '');
+});
+
+test('a sure interview email moves the application out of Applied', () => {
+  const r = run({ roles: [{ id:'f', company:'Figma', title:'', link:'', stage:'Applied' }], mails: [mail({ subject:'Interview availability', from:'sam@figma.com' })] });
+  assert.deepEqual(r.stageRows, [{ id:'f', stage:'Recruiter' }]);
+});
+
+test('a tie between roles goes to the one already in interviews', () => {
+  const apple = [{ id:'a', company:'Apple', title:'Software Engineer, Watch Software', link:'', stage:'Applied' }, { id:'b', company:'Apple', title:'Fitness Tools Engineer, Watch Software', link:'', stage:'Recruiter' }];
+  assert.equal(run({ roles: apple, events: [ev({ summary:'Apple Watch recruiter call (Jimmie)' })] }).eventRows[0].role_id, 'b');
 });

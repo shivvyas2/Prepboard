@@ -49,7 +49,7 @@ function must<T>(r: { data: T | null; error: { message: string } | null }): T {
 }
 
 const db = {
-  roles: async (u: string) => must(await admin.from("pb_roles").select("id, company, title, link, stage").eq("user_id", u)) ?? [],
+  roles: async (u: string) => must(await admin.from("pb_roles").select("id, company, title, link, stage, role_number").eq("user_id", u)) ?? [],
   track: async (u: string) => must(await admin.from("pb_role_track").select("role_id, furthest_stage, first_response_at, first_response_kind").eq("user_id", u)) ?? [],
   signalIds: async (u: string) => (must(await admin.from("pb_signals").select("id").eq("user_id", u)) ?? []).map((r: { id: string }) => r.id),
   connections: async (u: string) => must(await admin.from("pb_connections").select("composio_id, toolkit, synced_once").eq("user_id", u).eq("status", "active")) ?? [],
@@ -68,6 +68,18 @@ const db = {
       { onConflict: "user_id,source,account" }));
   },
   feedUrl: async (u: string, id: string) => ((must(await admin.from("pb_calendar_links").select("url").eq("user_id", u).eq("composio_id", id)) ?? [])[0] as { url?: string } | undefined)?.url ?? "",
+  // Only ever moves an application forward out of "Applied"; one the user has already placed is left alone.
+  advanceStages: async (u: string, rows: { id: string; stage: string }[]) => {
+    for (const r of rows) {
+      must(await admin.from("pb_roles").update({ stage: r.stage, updated_at: new Date().toISOString() }).eq("user_id", u).eq("id", r.id).eq("stage", "Applied"));
+    }
+  },
+  // Fills in the role on an application that was recorded without one; never overwrites a title.
+  nameRoles: async (u: string, rows: { id: string; title: string; role_number: string }[]) => {
+    for (const r of rows) {
+      must(await admin.from("pb_roles").update({ title: r.title, role_number: r.role_number, updated_at: new Date().toISOString() }).eq("user_id", u).eq("id", r.id).in("title", ["", "a"]));
+    }
+  },
   markSynced: async (u: string, id: string) => { must(await admin.from("pb_connections").update({ synced_once: true }).eq("user_id", u).eq("composio_id", id)); },
 };
 

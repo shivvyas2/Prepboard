@@ -13,6 +13,8 @@ function fakeDb(o = {}) {
     upsertTrack: async (_u, rows) => { log.track.push(...rows); },
     setState: async (_u, source, account, s) => { log.state.push({ source, account, ...s }); },
     markSynced: async (_u, id) => { log.synced.push(id); },
+    nameRoles: async (_u, rows) => { log.named = [...(log.named || []), ...rows]; },
+    advanceStages: async (_u, rows) => { log.stages = [...(log.stages || []), ...rows]; },
   };
 }
 const gmail = { composio_id: 'ca_g', toolkit: 'gmail', synced_once: true };
@@ -49,10 +51,10 @@ test('first sync reads 90 days and is then marked done; later syncs read 14', as
   await syncUser({ db: fakeDb({ connections: [gmail] }), userId: 'u', now, composio });
   assert.match(seen[1].query, /newer_than:14d/); assert.equal(seen[1].max, 100);
 });
-test('calendar window is one day back to 45 days ahead', async () => {
+test('calendar window is 30 days back to 45 days ahead', async () => {
   let args; const db = fakeDb({ connections: [cal] });
   await syncUser({ db, userId: 'u', now, composio: { searchMail: async () => [], listEvents: async (a) => { args = a; return []; } } });
-  assert.equal(args.timeMin, '2026-12-02T12:00:00.000Z'); assert.equal(args.timeMax, '2027-01-17T12:00:00.000Z'); assert.equal(args.connectionId, 'ca_c');
+  assert.equal(args.timeMin, '2026-11-03T12:00:00.000Z'); assert.equal(args.timeMax, '2027-01-17T12:00:00.000Z'); assert.equal(args.connectionId, 'ca_c');
 });
 test('no connections does nothing', async () => {
   const db = fakeDb();
@@ -69,7 +71,7 @@ test('mail query excludes promotions', () => assert.match(mailQuery(14), /-categ
 test('events no longer on the calendar are pruned from the fetched window', async () => {
   const db = fakeDb({ connections: [cal], roles: [{ id: 'r', company: 'Stripe', title: '', link: '', stage: 'Applied' }] });
   await syncUser({ db, userId: 'u', now, composio: { listEvents: async () => [stripeCall] } });
-  assert.deepEqual(db.log.pruned, { account: 'ca_c', from: '2026-12-02T12:00:00.000Z', to: '2027-01-17T12:00:00.000Z', keep: ['e1'] });
+  assert.deepEqual(db.log.pruned, { account: 'ca_c', from: '2026-11-03T12:00:00.000Z', to: '2027-01-17T12:00:00.000Z', keep: ['e1'] });
 });
 test('a failed calendar fetch prunes nothing', async () => {
   const db = fakeDb({ connections: [cal] });
@@ -101,4 +103,16 @@ test('a calendar link that stops working is recorded and the other calendars sti
   assert.deepEqual(db.log.state.map((s) => [s.account, s.ok]), [['ics-1', false], ['ca_c', true]]);
   assert.match(out.errors[0], /404/);
   assert.equal(out.events, 1);
+});
+
+test('the first calendar read goes back six months and is then marked done', async () => {
+  let args; const db = fakeDb({ connections: [{ ...cal, synced_once: false }] });
+  await syncUser({ db, userId: 'u', now, composio: { searchMail: async () => [], listEvents: async (a) => { args = a; return []; } } });
+  assert.equal(args.timeMin, '2026-06-06T12:00:00.000Z'); assert.deepEqual(db.log.synced, ['ca_c']);
+});
+test('an interview on the calendar moves the application on from Applied', async () => {
+  const db = fakeDb({ connections: [cal], roles: [{ id: 'r', company: 'Stripe', title: '', link: '', stage: 'Applied' }] });
+  await syncUser({ db, userId: 'u', now, composio: { searchMail: async () => [], listEvents: async () => [{ ...stripeCall, summary: 'Stripe technical interview', created: '2026-11-28T09:00:00Z' }] } });
+  assert.deepEqual(db.log.stages, [{ id: 'r', stage: 'Technical' }]);
+  assert.deepEqual(db.log.track, [{ role_id: 'r', furthest_stage: 'Technical', first_response_at: '2026-11-28T09:00:00.000Z', first_response_kind: 'interview' }]);
 });

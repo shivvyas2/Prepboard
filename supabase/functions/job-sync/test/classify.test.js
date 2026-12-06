@@ -12,3 +12,4 @@ test('job alert is ignored', () => assert.deepEqual(c('12 new jobs for you'), {k
 test('job alert with interview word is ignored', () => assert.equal(c('5 new jobs: Software Engineer', 'Interview tips and jobs recommended for you').kind, 'other'));
 test('interview word only in body is low confidence', () => assert.deepEqual(c('Hello from Acme', 'we would like to schedule a call'), {kind:'interview', confidence:'low'}));
 test('missing fields', () => assert.deepEqual(classify({}), {kind:'other', confidence:'low'}));
+test('subject outranks the body', () => assert.deepEqual(c('[Update] Your Roblox Assessment Request', 'Thank you for applying to Roblox'), {kind:'assessment', confidence:'high'}));

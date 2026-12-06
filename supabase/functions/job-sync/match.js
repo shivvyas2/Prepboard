@@ -11,6 +11,11 @@ export const SHARED = new Set(['greenhouse.io', 'greenhouse-mail.io', 'lever.co'
 export const ATS = new Set(['greenhouse.io', 'greenhouse-mail.io', 'lever.co', 'ashbyhq.com', 'myworkday.com', 'workday.com',
   'myworkdayjobs.com', 'icims.com', 'smartrecruiters.com', 'jobvite.com', 'workable.com']);
 
+// Words that say nothing about which role is meant.
+const GENERIC = new Set(['software', 'engineer', 'engineering', 'developer', 'development', 'senior', 'staff', 'junior',
+  'associate', 'principal', 'lead', 'full', 'stack', 'fullstack', 'frontend', 'backend', 'front', 'back', 'team',
+  'role', 'position', 'call', 'interview', 'recruiter', 'screen', 'with', 'your', 'from', 'test']);
+
 function plain(s) {
   return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ').trim();
@@ -49,14 +54,16 @@ function named(text, company) {
   return false;
 }
 
-export function matchRoles(roles, { text = '', domains = [] } = {}) {
+export function matchRoles(roles, { text: rawText = '', domains = [] } = {}) {
+  const text = String(rawText).replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"');
   const regs = [...new Set(domains.map(registrable).filter((d) => d && !SHARED.has(d)))];
   const usable = (roles || []).filter((r) => normalize(r.company));
   let by = '';
   let hits = usable.filter((r) => {
     const squashed = normalize(r.company).replace(/ /g, '');
     const linkReg = registrable(hostOf(r.link));
-    return regs.some((d) => d.split('.')[0] === squashed || (linkReg && !SHARED.has(linkReg) && d === linkReg));
+    // "yahooinc.com" is Yahoo's own address.
+    return regs.some((d) => d.split('.')[0].replace(/(inc|hq|corp)$/, '') === squashed || d.split('.')[0] === squashed || (linkReg && !SHARED.has(linkReg) && d === linkReg));
   });
   if (hits.length) by = 'domain';
   else {
@@ -67,6 +74,24 @@ export function matchRoles(roles, { text = '', domains = [] } = {}) {
     const t = ' ' + plain(text) + ' ';
     const narrowed = hits.filter((r) => plain(r.title) && t.includes(' ' + plain(r.title) + ' '));
     if (narrowed.length) hits = narrowed;
+  }
+  if (hits.length > 1) {
+    const numbered = hits.filter((r) => r.role_number && String(text).includes(r.role_number));
+    if (numbered.length) hits = numbered;
+  }
+  if (hits.length > 1) {
+    // "Apple Watch recruiter call" belongs to the one Apple role with "Watch" in its title.
+    const said = new Set(plain(text).split(' '));
+    const score = (r) => [...new Set(plain(r.title).split(' '))]
+      .filter((w) => w.length >= 4 && !GENERIC.has(w) && !normalize(r.company).split(' ').includes(w) && said.has(w)).length;
+    const best = Math.max(...hits.map(score));
+    const top = hits.filter((r) => score(r) === best);
+    if (best > 0 && top.length === 1) hits = top;
+    else if (best > 0) {
+      // Still tied: the one already in interviews is the one a call is about.
+      const live = top.filter((r) => ['Recruiter', 'Technical', 'Onsite', 'Offer'].includes(r.stage));
+      if (live.length === 1) hits = live;
+    }
   }
   return { roleIds: hits.map((r) => r.id), by };
 }

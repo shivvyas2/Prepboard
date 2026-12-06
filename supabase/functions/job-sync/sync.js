@@ -1,4 +1,4 @@
-// Runs one user's sync: mail first (it can create applications), then calendars.
+// Runs one user's sync: mail first (it can create applications), then calendars (interviews move them on).
 // `db` and `composio` are passed in so this can be tested without a network.
 import { planSync } from './plan.js';
 import { parseIcs, fetchFeed } from './ics.js';
@@ -9,7 +9,7 @@ const liveFeeds = { events: async ({ url, timeMin, timeMax }) => parseIcs(await 
 const DAY = 24 * 3600 * 1000;
 
 export function mailQuery(days) {
-  return `newer_than:${days}d -category:promotions -category:social `
+  return `newer_than:${days}d -from:me -category:promotions -category:social `
     + '(subject:(application OR applying OR applied OR interview OR assessment OR candidacy OR availability OR '
     + '"next steps" OR "your interest" OR position OR opportunity) OR '
     + 'from:(greenhouse OR lever OR ashbyhq OR workday OR icims OR smartrecruiters OR jobvite OR linkedin))';
@@ -20,7 +20,9 @@ export async function syncUser({ db, composio, userId, now = new Date(), feeds =
   const connections = await db.connections(userId);
   if (!connections.length) return out;
   const roles = [...await db.roles(userId)];
-  const track = await db.track(userId);
+  const track = [...await db.track(userId)];
+  // Keeps the in-memory picture current so a later source in the same run builds on an earlier one.
+  const remember = (rows) => { for (const t of rows) { const i = track.findIndex((x) => x.role_id === t.role_id); if (i === -1) track.push(t); else track[i] = t; } };
   const seen = new Set(await db.signalIds(userId));
   const order = [...connections].sort((a, b) => (a.toolkit === 'gmail' ? 0 : 1) - (b.toolkit === 'gmail' ? 0 : 1));
 
@@ -34,13 +36,20 @@ export async function syncUser({ db, composio, userId, now = new Date(), feeds =
         const mails = fetched.filter((m) => m && m.id && !seen.has(m.id));
         const plan = planSync({ roles, track, mails, account: c.composio_id, now });
         if (plan.roleRows.length) { await db.insertRoles(userId, plan.roleRows); roles.push(...plan.roleRows.map((r) => ({ ...r, link: '' }))); }
+        if (plan.roleUpdates.length) await db.nameRoles(userId, plan.roleUpdates);
+        if (plan.stageRows.length) {
+          await db.advanceStages(userId, plan.stageRows);
+          for (const s of plan.stageRows) { const r = roles.find((x) => x.id === s.id); if (r) r.stage = s.stage; }
+        }
         if (plan.signalRows.length) await db.insertSignals(userId, plan.signalRows);
-        if (plan.trackRows.length) await db.upsertTrack(userId, plan.trackRows);
+        if (plan.trackRows.length) { await db.upsertTrack(userId, plan.trackRows); remember(plan.trackRows); }
         plan.signalRows.forEach((s) => seen.add(s.id));
         out.roles += plan.roleRows.length; out.signals += plan.signalRows.length;
         if (first) await db.markSynced(userId, c.composio_id);
       } else {
-        const timeMin = new Date(now.getTime() - DAY).toISOString();
+        // The first read goes back six months so past interviews show; later reads keep the last month fresh.
+        const first = !c.synced_once;
+        const timeMin = new Date(now.getTime() - (first ? 180 : 30) * DAY).toISOString();
         const timeMax = new Date(now.getTime() + 45 * DAY).toISOString();
         let events;
         if (c.toolkit === 'ics') {
@@ -55,7 +64,13 @@ export async function syncUser({ db, composio, userId, now = new Date(), feeds =
         if (plan.eventRows.length) await db.upsertEvents(userId, plan.eventRows);
         // Anything in the window that this run did not keep was cancelled, deleted, moved or renamed.
         await db.pruneEvents(userId, c.composio_id, timeMin, timeMax, plan.eventRows.map((e) => e.id));
+        if (plan.trackRows.length) { await db.upsertTrack(userId, plan.trackRows); remember(plan.trackRows); }
+        if (plan.stageRows.length) {
+          await db.advanceStages(userId, plan.stageRows);
+          for (const s of plan.stageRows) { const r = roles.find((x) => x.id === s.id); if (r) r.stage = s.stage; }
+        }
         out.events += plan.eventRows.length;
+        if (first) await db.markSynced(userId, c.composio_id);
       }
       await db.setState(userId, source, c.composio_id, { ok: true, error: '', at });
     } catch (e) {
