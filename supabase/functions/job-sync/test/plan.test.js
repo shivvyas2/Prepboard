@@ -160,3 +160,9 @@ test('a tie between roles goes to the one already in interviews', () => {
   const apple = [{ id:'a', company:'Apple', title:'Software Engineer, Watch Software', link:'', stage:'Applied' }, { id:'b', company:'Apple', title:'Fitness Tools Engineer, Watch Software', link:'', stage:'Recruiter' }];
   assert.equal(run({ roles: apple, events: [ev({ summary:'Apple Watch recruiter call (Jimmie)' })] }).eventRows[0].role_id, 'b');
 });
+
+test('a time held for a company is not a booked interview', () => {
+  assert.equal(run({ events: [ev({ summary:'Hold · Figma', location:'Zoom' })] }).eventRows.length, 0);
+  assert.equal(run({ events: [ev({ summary:'Figma interview slot', description:'Time offered.\nefmb-hold:r3' })] }).eventRows.length, 0);
+  assert.equal(run({ events: [ev({ summary:'Figma interview', location:'Zoom' })] }).eventRows.length, 1);
+});

@@ -29,6 +29,8 @@ function planEvents(roles, track, events, account, nowIso, priorEvents = []) {
     const starts = e.start?.dateTime ? iso(e.start.dateTime) : '';
     const ends = e.end?.dateTime ? iso(e.end.dateTime) : '';
     if (!starts || !ends) continue; // all-day or unreadable
+    // A time the user is only holding for a company (the phone app writes these) is not booked yet.
+    if (/^\s*hold\b/i.test(e.summary || '') || /efmb-hold:/.test(e.description || '')) continue;
     const others = (e.attendees || []).filter((a) => !a.self).map((a) => domainOf(a.email));
     const organizer = e.organizer?.self ? '' : domainOf(e.organizer?.email);
     // Only the title and who is invited count: a company named in a description (a "Microsoft Teams"
