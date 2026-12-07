@@ -14,6 +14,8 @@ export function mailQuery(days) {
   return `newer_than:${days}d -from:me -category:promotions -category:social `
     + '(subject:(application OR applying OR applied OR interview OR assessment OR candidacy OR availability OR '
     + '"next steps" OR "your interest" OR position OR opportunity) OR '
+    // A recruiter writing first often uses none of those words in the subject.
+    + '"your availability" OR "phone screen" OR "schedule a call" OR '
     + 'from:(greenhouse OR lever OR ashbyhq OR workday OR icims OR smartrecruiters OR jobvite OR linkedin))';
 }
 

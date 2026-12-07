@@ -38,3 +38,8 @@ test('a second interview on a later day is past the recruiter stage', () => {
 test('an assessment result that turns the candidate down is a rejection', () => {
   assert.equal(classify({ subject: 'Online assessment: Status update', snippet: 'we will not be moving you forward' }).kind, 'rejected');
 });
+test('the same title under a new role number is its own application', () => {
+  const had = [{ id: 'x1', company: 'Apple', title: 'Xcode Source Editor Engineer', role_number: '200693792', stage: 'Applied' }];
+  const p = planSync({ roles: had, mails: [{ id: 'm5', subject: 'Thanks for your interest in Apple.', snippet: 'We just received your resume for the following role: Xcode Source Editor Engineer 200694580. Thanks', from: 'a@email.apple.com', date: '2026-12-01T21:05:00Z' }] });
+  assert.equal(p.roleRows.length, 1); assert.equal(p.roleRows[0].role_number, '200694580');
+});

@@ -126,7 +126,9 @@ function planMails(roles, track, mails, account, priorSignals = []) {
     if (found && (found.title || found.number)) {
       // A confirmation that names its role: each role at a company is its own application.
       const same = known.filter((r) => normalize(r.company) === normalize(found.company));
-      const exact = same.find((r) => (found.number && r.role_number === found.number) || (found.title && key(r.title) === key(found.title)));
+      // The same title under a different role number is a different opening.
+      const exact = same.find((r) => (found.number && r.role_number === found.number)
+        || (found.title && key(r.title) === key(found.title) && !(found.number && r.role_number && r.role_number !== found.number)));
       // The mail that created an application names it; otherwise the oldest unnamed one is taken.
       const unnamed = (r) => key(r.title).length < 3 && !r.role_number && String(r.id).startsWith('gm-');
       const blank = same.find((r) => r.id === `gm-${m.id}` && unnamed(r)) || same.find((r) => unnamed(r) && !inBatch.has(r.id));
