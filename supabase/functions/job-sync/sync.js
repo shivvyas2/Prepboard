@@ -2,6 +2,7 @@
 // `db` and `composio` are passed in so this can be tested without a network.
 import { planSync } from './plan.js';
 import { parseIcs, fetchFeed } from './ics.js';
+import { newsFrom } from './push.js';
 
 // Calendars added by link (Apple, Outlook, any .ics address).
 const liveFeeds = { events: async ({ url, timeMin, timeMax }) => parseIcs(await fetchFeed(url), { from: timeMin, to: timeMax }) };
@@ -16,7 +17,8 @@ export function mailQuery(days) {
 }
 
 export async function syncUser({ db, composio, userId, now = new Date(), feeds = liveFeeds }) {
-  const out = { roles: 0, events: 0, signals: 0, skipped: 0, errors: [] };
+  // `news` is what the phone should be told about; the caller sends it and does not return it to the browser.
+  const out = { roles: 0, events: 0, signals: 0, skipped: 0, errors: [], news: [] };
   const connections = await db.connections(userId);
   if (!connections.length) return out;
   const roles = [...await db.roles(userId)];
@@ -45,6 +47,7 @@ export async function syncUser({ db, composio, userId, now = new Date(), feeds =
         if (plan.trackRows.length) { await db.upsertTrack(userId, plan.trackRows); remember(plan.trackRows); }
         plan.signalRows.forEach((s) => seen.add(s.id));
         out.roles += plan.roleRows.length; out.signals += plan.signalRows.length;
+        out.news.push(...newsFrom({ roleRows: plan.roleRows, signalRows: plan.signalRows, roles, first }));
         if (first) await db.markSynced(userId, c.composio_id);
       } else {
         // The first read goes back six months so past interviews show; later reads keep the last month fresh.

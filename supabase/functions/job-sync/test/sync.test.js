@@ -59,7 +59,7 @@ test('calendar window is 30 days back to 45 days ahead', async () => {
 test('no connections does nothing', async () => {
   const db = fakeDb();
   const out = await syncUser({ db, userId: 'u', now, composio: {} });
-  assert.deepEqual(out, { roles: 0, events: 0, signals: 0, skipped: 0, errors: [] }); assert.equal(db.log.state.length, 0);
+  assert.deepEqual(out, { roles: 0, events: 0, signals: 0, skipped: 0, errors: [], news: [] }); assert.equal(db.log.state.length, 0);
 });
 test('error text stored is short', async () => {
   const db = fakeDb({ connections: [gmail] });

@@ -14,6 +14,7 @@ import { createClient } from "npm:@supabase/supabase-js@^2.45.4";
 import { client as composioClient } from "./composio.js";
 import { syncUser } from "./sync.js";
 import { feedUrl, fetchFeed, parseIcs } from "./ics.js";
+import { sender } from "./push.js";
 
 const env = (k: string) => Deno.env.get(k) ?? "";
 const admin = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
@@ -83,6 +84,46 @@ const db = {
   markSynced: async (u: string, id: string) => { must(await admin.from("pb_connections").update({ synced_once: true }).eq("user_id", u).eq("composio_id", id)); },
 };
 
+type Note = { title: string; body: string; role_id?: string };
+const apns = env("APNS_KEY_P8") && env("APNS_KEY_ID") && env("APNS_TEAM_ID")
+  ? sender({ keyP8: env("APNS_KEY_P8"), keyId: env("APNS_KEY_ID"), teamId: env("APNS_TEAM_ID"), topic: env("APNS_TOPIC") || "com.shivvyas.jobtracker" })
+  : null;
+
+// Sends each note to every phone the user registered. Tokens Apple no longer knows are forgotten, and one that
+// answered on the other environment is corrected. A push that fails never fails the sync.
+async function notify(u: string, notes: Note[]) {
+  const sent = { sent: 0, gone: 0, failed: 0, devices: 0, reasons: [] as string[] };
+  if (!apns || !notes.length) return sent;
+  try {
+    const devices = must(await admin.from("pb_device_tokens").select("token, environment").eq("user_id", u)) ?? [];
+    sent.devices = devices.length;
+    for (const d of devices as { token: string; environment: string }[]) {
+      for (const n of notes) {
+        const r = await apns(d, n);
+        if (r.result === "sent") {
+          sent.sent += 1;
+          if (r.environment !== d.environment) {
+            d.environment = r.environment as string;
+            await admin.from("pb_device_tokens").update({ environment: r.environment }).eq("user_id", u).eq("token", d.token);
+          }
+        } else if (r.result === "gone") {
+          sent.gone += 1;
+          await admin.from("pb_device_tokens").delete().eq("user_id", u).eq("token", d.token);
+          break;
+        } else { sent.failed += 1; if (r.reason) sent.reasons.push(String(r.reason)); }
+      }
+    }
+  } catch (e) { console.error("job-sync push", String((e as Error)?.message ?? e)); }
+  return sent;
+}
+
+// Runs a sync and pushes its news; what the browser gets back has no `news` in it.
+async function syncAndNotify(args: Parameters<typeof syncUser>[0]) {
+  const { news, ...result } = await syncUser(args) as { news?: Note[]; errors: string[] } & Record<string, unknown>;
+  await notify(args.userId, news ?? []);
+  return result;
+}
+
 async function userOf(req: Request) {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!token) return null;
@@ -107,6 +148,13 @@ Deno.serve(async (req) => {
     if (!apiKey) return json(req, { error: "Google connection is not set up on the server yet." }, 503);
     const composio = composioClient(apiKey);
 
+    // Sends one test notification to a user's phones. Same secret as cron, so only the owner of the server can call it.
+    if (action === "push_test") {
+      if (!sameSecret(req.headers.get("x-sync-secret") ?? "", env("SYNC_SECRET"))) return json(req, { error: "forbidden" }, 403);
+      if (!apns) return json(req, { error: "Push is not set up on the server." }, 503);
+      return json(req, await notify(String(body.user_id ?? ""), [{ title: "Push is working", body: "You will hear about each application update here." }]));
+    }
+
     if (action === "cron") {
       if (!sameSecret(req.headers.get("x-sync-secret") ?? "", env("SYNC_SECRET"))) return json(req, { error: "forbidden" }, 403);
       const rows = must(await admin.from("pb_connections").select("user_id").eq("status", "active")) ?? [];
@@ -121,7 +169,7 @@ Deno.serve(async (req) => {
       let errors = 0, done = 0;
       for (const u of users) {
         if (Date.now() > deadline) break;
-        try { errors += (await syncUser({ db, composio, userId: u, now: new Date() })).errors.length; } catch { errors += 1; }
+        try { errors += (await syncAndNotify({ db, composio, userId: u, now: new Date() })).errors.length; } catch { errors += 1; }
         done += 1;
       }
       return json(req, { ok: true, users: users.length, synced: done, errors });
@@ -162,7 +210,7 @@ Deno.serve(async (req) => {
       const id = "ics-" + crypto.randomUUID();
       must(await admin.from("pb_connections").insert({ user_id: u, composio_id: id, toolkit: "ics", status: "active", synced_once: true, label }));
       must(await admin.from("pb_calendar_links").insert({ user_id: u, composio_id: id, url }));
-      const result = await syncUser({ db, composio, userId: u, now: new Date() });
+      const result = await syncAndNotify({ db, composio, userId: u, now: new Date() });
       return json(req, { ok: true, composio_id: id, synced: result });
     }
 
@@ -179,14 +227,14 @@ Deno.serve(async (req) => {
           c.status = "expired";
         }
       }
-      const result = activated ? await syncUser({ db, composio, userId: u, now: new Date() }) : null;
+      const result = activated ? await syncAndNotify({ db, composio, userId: u, now: new Date() }) : null;
       return json(req, { connections: mine.filter((c: { status: string }) => c.status !== "expired").map((c: { toolkit: string; status: string; composio_id: string }) => ({ toolkit: c.toolkit, status: c.status, composio_id: c.composio_id })), synced: result });
     }
 
     if (action === "sync") {
       const recent = must(await admin.from("pb_sync_state").select("last_run_at").eq("user_id", u).gt("last_run_at", new Date(Date.now() - 60000).toISOString()).limit(1)) ?? [];
       if (recent.length) return json(req, { skipped: "Synced less than a minute ago." });
-      return json(req, await syncUser({ db, composio, userId: u, now: new Date() }));
+      return json(req, await syncAndNotify({ db, composio, userId: u, now: new Date() }));
     }
 
     if (action === "disconnect") {
@@ -201,7 +249,7 @@ Deno.serve(async (req) => {
     if (action === "delete_data") {
       // The user's data goes first; revoking at Composio is then tried for each connection.
       const mine = must(await admin.from("pb_connections").select("composio_id").eq("user_id", u)) ?? [];
-      for (const t of ["pb_events", "pb_signals", "pb_sync_state", "pb_connections"]) must(await admin.from(t).delete().eq("user_id", u));
+      for (const t of ["pb_events", "pb_signals", "pb_sync_state", "pb_connections", "pb_device_tokens"]) must(await admin.from(t).delete().eq("user_id", u));
       must(await admin.from("pb_role_track").delete().eq("user_id", u).like("role_id", "gm-%"));
       must(await admin.from("pb_roles").delete().eq("user_id", u).like("id", "gm-%"));
       let revoked = true;
