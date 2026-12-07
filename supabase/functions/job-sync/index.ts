@@ -152,7 +152,15 @@ Deno.serve(async (req) => {
     if (action === "push_test") {
       if (!sameSecret(req.headers.get("x-sync-secret") ?? "", env("SYNC_SECRET"))) return json(req, { error: "forbidden" }, 403);
       if (!apns) return json(req, { error: "Push is not set up on the server." }, 503);
-      return json(req, await notify(String(body.user_id ?? ""), [{ title: "Push is working", body: "You will hear about each application update here." }]));
+      // The account is named by id, or by its sign-in email.
+      let target = String(body.user_id ?? "");
+      const email = String(body.email ?? "").trim().toLowerCase();
+      if (!target && email) {
+        const { data } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 });
+        target = data?.users.find((x) => (x.email ?? "").toLowerCase() === email)?.id ?? "";
+      }
+      if (!target) return json(req, { error: "No such account." }, 404);
+      return json(req, await notify(target, [{ title: "Push is working", body: "You will hear about each application update here." }]));
     }
 
     if (action === "cron") {
