@@ -50,9 +50,12 @@ function must<T>(r: { data: T | null; error: { message: string } | null }): T {
 }
 
 const db = {
-  roles: async (u: string) => must(await admin.from("pb_roles").select("id, company, title, link, stage, role_number").eq("user_id", u)) ?? [],
+  roles: async (u: string) => must(await admin.from("pb_roles").select("id, company, title, link, stage, role_number, applied_at").eq("user_id", u)) ?? [],
   track: async (u: string) => must(await admin.from("pb_role_track").select("role_id, furthest_stage, first_response_at, first_response_kind").eq("user_id", u)) ?? [],
   signalIds: async (u: string) => (must(await admin.from("pb_signals").select("id").eq("user_id", u)) ?? []).map((r: { id: string }) => r.id),
+  signals: async (u: string) => must(await admin.from("pb_signals").select("id, subject, role_id").eq("user_id", u)) ?? [],
+  events: async (u: string) => must(await admin.from("pb_events").select("id, role_id, starts_at").eq("user_id", u)) ?? [],
+  removeEvents: async (u: string, ids: string[]) => { must(await admin.from("pb_events").delete().eq("user_id", u).in("id", ids)); },
   connections: async (u: string) => must(await admin.from("pb_connections").select("composio_id, toolkit, synced_once").eq("user_id", u).eq("status", "active")) ?? [],
   insertRoles: async (u: string, rows: object[]) => { must(await admin.from("pb_roles").upsert(rows.map((r) => ({ ...r, user_id: u })), { onConflict: "user_id,id", ignoreDuplicates: true })); },
   upsertEvents: async (u: string, rows: object[]) => { must(await admin.from("pb_events").upsert(rows.map((r) => ({ ...r, user_id: u })), { onConflict: "user_id,id" })); },
@@ -69,10 +72,10 @@ const db = {
       { onConflict: "user_id,source,account" }));
   },
   feedUrl: async (u: string, id: string) => ((must(await admin.from("pb_calendar_links").select("url").eq("user_id", u).eq("composio_id", id)) ?? [])[0] as { url?: string } | undefined)?.url ?? "",
-  // Only ever moves an application forward out of "Applied"; one the user has already placed is left alone.
+  // Only ever moves an application forward; one that is saved or closed is left alone.
   advanceStages: async (u: string, rows: { id: string; stage: string }[]) => {
     for (const r of rows) {
-      must(await admin.from("pb_roles").update({ stage: r.stage, updated_at: new Date().toISOString() }).eq("user_id", u).eq("id", r.id).eq("stage", "Applied"));
+      must(await admin.from("pb_roles").update({ stage: r.stage, updated_at: new Date().toISOString() }).eq("user_id", u).eq("id", r.id).in("stage", ["Applied", "Recruiter", "Technical", "Onsite"].slice(0, Math.max(1, ["Applied", "Recruiter", "Technical", "Onsite", "Offer"].indexOf(r.stage)))));
     }
   },
   // Fills in the role on an application that was recorded without one; never overwrites a title.

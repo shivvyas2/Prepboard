@@ -15,7 +15,8 @@ export function classify({ subject = '', snippet = '' } = {}) {
   if (ALERT.test(s)) return { kind: 'other', confidence: 'low' };
   // A rejection anywhere wins. After that the subject decides: "[Update] Your Assessment Request"
   // is an assessment even when the body opens with "thank you for applying".
-  if (KINDS[0][1].some((p) => s.includes(p) || b.includes(p))) return { kind: 'rejected', confidence: 'high' };
+  const NO = /not (be )?(moving|proceeding|progressing)( you| your application| your candidacy)? forward|not (be )?moving (you )?forward/;
+  if (KINDS[0][1].some((p) => s.includes(p) || b.includes(p)) || NO.test(s) || NO.test(b)) return { kind: 'rejected', confidence: 'high' };
   for (const [kind, phrases] of KINDS) {
     if (phrases.some((p) => s.includes(p))) return { kind, confidence: 'high' };
   }

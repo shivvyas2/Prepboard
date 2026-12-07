@@ -12,14 +12,14 @@ const PREP_WORDS = /\b(prep|prepare|preparation|practice|study|review|mock)\b/i;
 function stageOf(title) {
   const t = String(title || '');
   if (/\bon-?site\b|\bfinal (round|interview)|\bloop\b/i.test(t)) return 'Onsite';
-  if (/technical|coding|system design|pair(ing)? programming/i.test(t)) return 'Technical';
+  if (/technical|coding|coderpad|hackerrank|codesignal|system design|pair(ing)? programming/i.test(t)) return 'Technical';
   return 'Recruiter';
 }
 const cut = (s, n = 200) => String(s || '').slice(0, n);
 const iso = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : d.toISOString(); };
 const later = (a, b) => (ORDER.indexOf(a) >= ORDER.indexOf(b) ? a : b);
 
-function planEvents(roles, track, events, account, nowIso) {
+function planEvents(roles, track, events, account, nowIso, priorEvents = []) {
   const eventRows = [];
   const created = new Map();
   const removeEventIds = [];
@@ -57,13 +57,22 @@ function planEvents(roles, track, events, account, nowIso) {
     const day = `${e.role_id} ${e.starts_at.slice(0, 10)}`;
     perDay.set(day, (perDay.get(day) || 0) + 1);
   }
+  // The days each application already had an interview on, from earlier runs and from this one.
+  const days = new Map();
+  for (const e of [...(priorEvents || []), ...eventRows]) {
+    if (!e.role_id || !e.starts_at) continue;
+    if (!days.has(e.role_id)) days.set(e.role_id, new Set());
+    days.get(e.role_id).add(iso(e.starts_at).slice(0, 10));
+  }
   const touched = new Set();
   for (const e of [...eventRows].sort((a, b) => (a.starts_at < b.starts_at ? -1 : 1))) {
     if (!e.role_id) continue;
     const role = (roles || []).find((r) => r.id === e.role_id);
     const reached = ORDER.includes(role?.stage) ? role.stage : 'Applied';
     // Three or more interviews with one company on one day is an on-site loop, whatever it is called.
-    const stage = perDay.get(`${e.role_id} ${e.starts_at.slice(0, 10)}`) >= 3 ? 'Onsite' : stageOf(e.title);
+    let stage = perDay.get(`${e.role_id} ${e.starts_at.slice(0, 10)}`) >= 3 ? 'Onsite' : stageOf(e.title);
+    // A second conversation on a later day is past the first recruiter call.
+    if (stage === 'Recruiter' && [...days.get(e.role_id)].some((d) => d < e.starts_at.slice(0, 10))) stage = 'Technical';
     const t = tracks.get(e.role_id) || { role_id: e.role_id, furthest_stage: reached, first_response_at: null, first_response_kind: '' };
     const before = `${t.furthest_stage}|${t.first_response_at}`;
     t.furthest_stage = later(later(t.furthest_stage, reached), stage);
@@ -82,7 +91,13 @@ function planEvents(roles, track, events, account, nowIso) {
   return { eventRows, removeEventIds, eventTrackRows, stageRows };
 }
 
-function planMails(roles, track, mails, account) {
+const threadKey = (subject) => String(subject || '').replace(/^((re|fwd?):\s*)+/i, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const DAY = 86400000;
+
+function planMails(roles, track, mails, account, priorSignals = []) {
+  // Which application a conversation is about, so a bare "Re:" that names no role still lands on it.
+  const threads = new Map();
+  for (const s of priorSignals || []) if (s.role_id && threadKey(s.subject).length > 8 && !threads.has(threadKey(s.subject))) threads.set(threadKey(s.subject), s.role_id);
   const known = [...(roles || [])];
   const tracks = new Map((track || []).map((t) => [t.role_id, { ...t }]));
   const touched = new Set();
@@ -135,11 +150,23 @@ function planMails(roles, track, mails, account) {
       continue; // a newsletter that mentions a company and the word "availability"
     }
 
+    const tk = threadKey(m.subject);
+    if (!roleId && hit.roleIds.length > 1 && hit.roleIds.includes(threads.get(tk))) roleId = threads.get(tk);
+    if (roleId && tk.length > 8 && !threads.has(tk)) threads.set(tk, roleId);
     // Fact only when the sender is the company itself or an applicant-tracking system writing for it.
     const trusted = hit.by === 'domain' || ATS.has(registrable(fromDomain)) || roleId === `gm-${m.id}`;
+    // An assessment request from the company that names no role covers every application just sent there.
+    let all = roleId ? [roleId] : [''];
+    if (!roleId && kind === 'assessment' && confidence === 'high' && hit.by === 'domain') {
+      const recent = known.filter((r) => hit.roleIds.includes(r.id) && r.stage === 'Applied' && r.applied_at
+        && Date.parse(at) - Date.parse(r.applied_at) >= 0 && Date.parse(at) - Date.parse(r.applied_at) < 30 * DAY);
+      if (recent.length > 1 && recent.length <= 8) all = recent.map((r) => r.id);
+    }
+    for (const [n, target] of all.entries()) {
+    roleId = target;
     const sure = roleId && confidence === 'high' && trusted;
     signalRows.push({
-      id: m.id, account, role_id: roleId, kind, subject: cut(m.subject), from_domain: fromDomain,
+      id: n === 0 ? m.id : `${m.id}~${roleId}`, account, role_id: roleId, kind, subject: cut(m.subject), from_domain: fromDomain,
       received_at: at, confidence: sure ? 'high' : 'low',
     });
 
@@ -152,6 +179,7 @@ function planMails(roles, track, mails, account) {
       tracks.set(roleId, t);
       touched.add(roleId);
     }
+    }
   }
   const trackRows = [...touched].map((id) => {
     const t = tracks.get(id);
@@ -160,12 +188,12 @@ function planMails(roles, track, mails, account) {
   return { signalRows, roleRows, roleUpdates, trackRows };
 }
 
-export function planSync({ roles = [], track = [], events = [], mails = [], account = '', now = new Date() } = {}) {
-  const mail = planMails(roles, track, mails, account);
+export function planSync({ roles = [], track = [], events = [], mails = [], account = '', now = new Date(), priorSignals = [], priorEvents = [] } = {}) {
+  const mail = planMails(roles, track, mails, account, priorSignals);
   // Events build on whatever the mail in the same run already established.
   const merged = new Map((track || []).map((t) => [t.role_id, t]));
   for (const t of mail.trackRows) merged.set(t.role_id, t);
-  const cal = planEvents(roles, [...merged.values()], events, account, iso(now));
+  const cal = planEvents(roles, [...merged.values()], events, account, iso(now), priorEvents);
   const trackRows = new Map(mail.trackRows.map((t) => [t.role_id, t]));
   for (const t of cal.eventTrackRows) trackRows.set(t.role_id, t);
   // A sure interview, by mail or on the calendar, moves an application out of "Applied".
@@ -174,7 +202,11 @@ export function planSync({ roles = [], track = [], events = [], mails = [], acco
     if (t.furthest_stage === 'Applied') continue;
     const fresh = mail.roleRows.find((r) => r.id === t.role_id);
     if (fresh) fresh.stage = t.furthest_stage;
-    else if (roles.find((r) => r.id === t.role_id)?.stage === 'Applied') stageRows.push({ id: t.role_id, stage: t.furthest_stage });
+    else {
+      // Forward only, and never out of Saved or Closed.
+      const at = ORDER.indexOf(roles.find((r) => r.id === t.role_id)?.stage);
+      if (at >= 1 && at < ORDER.indexOf(t.furthest_stage)) stageRows.push({ id: t.role_id, stage: t.furthest_stage });
+    }
   }
   return {
     eventRows: cal.eventRows, removeEventIds: cal.removeEventIds, stageRows,

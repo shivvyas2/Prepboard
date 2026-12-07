@@ -56,6 +56,11 @@ export function client(apiKey) {
       }
       return events;
     },
+    // The full text of one message, for reading an interview's day and time.
+    async readMail({ userId, connectionId, id }) {
+      const data = await execute(apiKey, 'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID', { userId, connectionId, args: { message_id: id, format: 'full' } });
+      return { html: String(data.messageText || ''), threadId: String(data.threadId || '') };
+    },
     async searchMail({ userId, connectionId, query, max }) {
       const mails = [];
       let pageToken;
